@@ -24,8 +24,9 @@ web copy and thumbnail and strips location data.
 
 ## Access
 
-Microsoft sign-in through Azure Static Web Apps, with the `studio_editor` role. The API checks every request
-itself; the routes do not rely on edge rules.
+Microsoft sign-in through Azure Static Web Apps, with the `studio_editor` role. Optional: an emailed
+six-digit code through another site's people list, off unless `STUDIO_ACCESS_URL` is set; see
+`docs/ROSTER_SIGN_IN.md`. The API checks every request itself; the routes do not rely on edge rules.
 
 ## Configuration and running
 
