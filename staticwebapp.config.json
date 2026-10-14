@@ -14,33 +14,39 @@
   },
   "routes": [
     {
+      "route": "/api/studio-signin",
+      "allowedRoles": [
+        "anonymous"
+      ]
+    },
+    {
       "route": "/admin/story-studio",
       "allowedRoles": [
-        "studio_editor"
+        "anonymous"
       ]
     },
     {
       "route": "/admin/story-studio/*",
       "allowedRoles": [
-        "studio_editor"
+        "anonymous"
       ]
     },
     {
       "route": "/api/story-studio",
       "allowedRoles": [
-        "studio_editor"
+        "anonymous"
       ]
     },
     {
       "route": "/api/story-studio/*",
       "allowedRoles": [
-        "studio_editor"
+        "anonymous"
       ]
     },
     {
       "route": "/api/story-media/*",
       "allowedRoles": [
-        "studio_editor"
+        "anonymous"
       ]
     }
   ]

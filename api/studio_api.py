@@ -19,6 +19,7 @@ from azure.core import MatchConditions
 from azure.core.exceptions import ResourceNotFoundError, ResourceModifiedError, ResourceExistsError
 from azure.storage.blob import BlobServiceClient, ContentSettings
 import requests
+import studio_access as access
 
 from story_studio_core import validate_draft, prepare_photo, thumbnail, MAX_PHOTO_BYTES, safe_url
 from studio_import import PostRepository, convert_post, slug_value
@@ -31,15 +32,20 @@ WEBSITE=os.environ.get('STUDIO_PUBLIC_SITE_URL','').rstrip('/')
 def response(data,status=200,etag=None):
     headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}
     if etag:headers['ETag']=etag
-    return func.HttpResponse(json.dumps(data),status_code=status,mimetype='application/json',headers=headers)
+    return func.HttpResponse(access.sign_text(json.dumps(data)),status_code=status,mimetype='application/json',headers=headers)
 
-def permitted(req):
-    # SWA supplies this header after authentication; route rules also require
-    # studio_editor. Local frontend flags never authorize a request.
+def azure_editor(req):
+    # SWA supplies this header after a Microsoft sign-in; it only counts with the studio_editor role.
+    # Local frontend flags never authorize a request.
     try:
         principal=json.loads(base64.b64decode(req.headers.get('x-ms-client-principal',''),validate=True))
         return principal.get('identityProvider')=='aad' and 'studio_editor' in principal.get('userRoles',[])
     except (ValueError,TypeError):return False
+
+def permitted(req):
+    # Microsoft studio_editor, or (only when STUDIO_ACCESS_URL is set) an emailed-code session the site's
+    # people list says belongs to an editor. See studio_access.py.
+    return azure_editor(req) or access.roster_editor(req)
 
 def identifier(value):
     try:
@@ -346,7 +352,7 @@ def draft_summary(draft):
 
 
 def handle_studio(req):
-    if not permitted(req):return response({'error':'Microsoft sign-in with the studio_editor role is required.'},403)
+    if not permitted(req):return response({'error':'Sign in as a Story Studio editor is required.'},403)
     if len(req.get_body())>MAX_PHOTO_BYTES*4//3+4096:return response({'error':'The request is too large.'},413)
     try:
         client=storage();key=req.route_params.get('id');action=req.route_params.get('action')
@@ -371,7 +377,7 @@ def handle_studio(req):
         if not action and req.method=='PUT':
             old,etag=read_draft(client,key)
             if req.headers.get('If-Match')!=etag:return response({'error':'This draft changed in another tab. Reload before saving.'},409)
-            clean=checked_draft(req.get_json(),key,old);record_version(client,key,old);newetag=put_draft(client,key,clean,etag)
+            clean=checked_draft(access.strip_tokens(req.get_json()),key,old);record_version(client,key,old);newetag=put_draft(client,key,clean,etag)
             return response(clean,etag=newetag)
         return response({'error':'Unsupported action.'},405)
     except ResourceNotFoundError:return response({'error':'Draft or photo not found.'},404)
@@ -383,11 +389,18 @@ def handle_studio(req):
         return response({'error':'The operation could not finish. Your saved draft has not been discarded.'},503)
 
 def handle_media(req):
-    if not permitted(req):return response({'error':'Editor sign-in required.'},403)
     try:
         draft=identifier(req.route_params.get('draft'));photo=identifier(req.route_params.get('photo'))
         variant=req.route_params.get('variant')
+    except ValueError:
+        if not permitted(req):return response({'error':'Editor sign-in required.'},403)
+        return response({'error':'Invalid photo address.'},400)
+    # An <img> cannot send headers, so a photo address may instead carry a short-lived signed ?m= token.
+    if not permitted(req) and not access.valid_token(draft,photo,variant or '',req.params.get('m')):
+        return response({'error':'Editor sign-in required.'},403)
+    try:
         if variant=='metadata':
+            if not permitted(req):return response({'error':'Editor sign-in required.'},403)  # tokens open photo bytes only
             client=storage();saved,_=read_draft(client,draft)
             assets={p['id']:p for p in saved.get('photos',[])}
             if photo not in assets:return response({'error':'Photo not found.'},404)
@@ -409,3 +422,25 @@ def handle_media(req):
     except ResourceNotFoundError:return response({'error':'Photo not found.'},404)
     except ValueError:return response({'error':'Invalid photo address.'},400)
     except Exception:return response({'error':'Photo storage is unavailable.'},503)
+
+SIGNIN_ACTIONS={'start','verify','signout','signout_all'}
+
+def handle_signin(req):
+    # Email-code sign-in, forwarded to the site's people list (studio_access.py). Anonymous by design.
+    token=req.headers.get('x-member-session') or None
+    if req.method=='GET':
+        if not access.access_url():return response({'emailSignIn':False,'email':None,'role':None,'editor':False})
+        status,data=access.forward('GET',token=token)
+        if status!=200 or not isinstance(data,dict):return response({'emailSignIn':True,'email':None,'role':None,'editor':False})
+        role=data.get('role')
+        return response({'emailSignIn':bool(data.get('emailSignIn')),'email':data.get('email'),'role':role,
+                         'label':data.get('label'),'editor':role in access.editor_roles()})
+    if req.method!='POST':return response({'error':'Method not allowed.'},405)
+    if len(req.get_body())>2000:return response({'error':'The request is too large.'},413)
+    try:payload=req.get_json()
+    except ValueError:return response({'error':'Invalid request.'},400)
+    if not isinstance(payload,dict) or payload.get('action') not in SIGNIN_ACTIONS:return response({'error':'Unknown action.'},400)
+    body={k:payload[k] for k in ('action','email','code') if k in payload and isinstance(payload[k],str)}
+    status,data=access.forward('POST',body,token=token,user_agent=req.headers.get('user-agent'))
+    if payload['action'] in ('signout','signout_all') and token:access.forget_token(token)
+    return response(data if isinstance(data,dict) else {'error':'Sign-in failed.'},status)
