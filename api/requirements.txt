@@ -6,3 +6,6 @@ requests>=2.32,<3
 
 Markdown>=3.7,<4
 PyYAML>=6,<7
+# Pinned: newer releases need a newer system library (glibc 2.33) than the live Azure Functions runtime has,
+# so every call that touches storage failed with an ImportError after a rebuild (found 2026-12-15).
+cryptography==44.0.0
